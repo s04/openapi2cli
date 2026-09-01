@@ -70,7 +70,7 @@ func Load() (*Config, error) {
 // Save writes the config to disk.
 func Save(cfg *Config) error {
 	path := ConfigPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("creating config dir: %w", err)
 	}
 
@@ -79,7 +79,8 @@ func Save(cfg *Config) error {
 		return fmt.Errorf("marshaling config: %w", err)
 	}
 
-	return os.WriteFile(path, data, 0o644)
+	// Profiles may hold credentials; keep the file private to the user.
+	return os.WriteFile(path, data, 0o600)
 }
 
 // GetProfile returns a profile by name.

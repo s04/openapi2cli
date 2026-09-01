@@ -179,6 +179,11 @@ func printRow(w io.Writer, cols []string, widths []int) {
 		if i > 0 {
 			fmt.Fprint(w, "  ")
 		}
+		if i == len(cols)-1 {
+			// Don't pad the last column; trailing whitespace is noise.
+			fmt.Fprint(w, col)
+			continue
+		}
 		fmt.Fprintf(w, "%-*s", widths[i], col)
 	}
 	fmt.Fprintln(w)

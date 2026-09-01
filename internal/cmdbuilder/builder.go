@@ -25,7 +25,7 @@ func commandName(name string) string {
 			separator = true
 		}
 	}
-	return strings.TrimSuffix(result.String(), "-")
+	return strings.ToLower(strings.TrimSuffix(result.String(), "-"))
 }
 
 // BuildCommands creates cobra subcommands from a parsed APISpec.
@@ -57,139 +57,172 @@ func buildOperationCmd(op parser.Operation, spec *parser.APISpec) *cobra.Command
 		Use:   op.ID,
 		Short: op.Summary,
 		Long:  op.Description,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			serverURL, _ := cmd.Flags().GetString("server")
-			outputFmt, _ := cmd.Flags().GetString("output")
-			username, _ := cmd.Flags().GetString("username")
-			password, _ := cmd.Flags().GetString("password")
-			token, _ := cmd.Flags().GetString("token")
-			apiKey, _ := cmd.Flags().GetString("api-key")
-			insecure, _ := cmd.Flags().GetBool("insecure")
-			verbose, _ := cmd.Flags().GetBool("verbose")
-			dryRun, _ := cmd.Flags().GetBool("dry-run")
-			timeout, _ := cmd.Flags().GetDuration("timeout")
-
-			opts := executor.Options{
-				ServerURL: serverURL,
-				Auth: executor.AuthConfig{
-					Username: username,
-					Password: password,
-					Token:    token,
-					APIKey:   apiKey,
-				},
-				Insecure: insecure,
-				Verbose:  verbose,
-				DryRun:   dryRun,
-				Timeout:  timeout,
-			}
-
-			// Also apply security defs from spec level
-			secDefs := spec.SecurityDefs
-
-			// Collect parameter values from flags
-			params := make(map[string]any)
-			for _, p := range op.Parameters {
-				if !cmd.Flags().Changed(p.Name) {
-					continue
-				}
-				switch p.Type {
-				case "integer":
-					v, _ := cmd.Flags().GetInt(p.Name)
-					params[p.Name] = v
-				case "boolean":
-					v, _ := cmd.Flags().GetBool(p.Name)
-					params[p.Name] = v
-				case "number":
-					v, _ := cmd.Flags().GetFloat64(p.Name)
-					params[p.Name] = v
-				case "array":
-					v, _ := cmd.Flags().GetStringSlice(p.Name)
-					params[p.Name] = v
-				default:
-					v, _ := cmd.Flags().GetString(p.Name)
-					params[p.Name] = v
-				}
-			}
-
-			// Build request body
-			var body any
-			if op.RequestBody != nil {
-				// Check for --data flag first
-				if data, _ := cmd.Flags().GetString("data"); data != "" {
-					body = []byte(data)
-				} else if dataFile, _ := cmd.Flags().GetString("data-file"); dataFile != "" {
-					fileData, err := os.ReadFile(dataFile)
-					if err != nil {
-						return fmt.Errorf("reading data file: %w", err)
-					}
-					body = fileData
-				} else {
-					// Build body from individual property flags
-					bodyMap := make(map[string]any)
-					for _, prop := range op.RequestBody.Properties {
-						flagName := "body-" + prop.Name
-						if !cmd.Flags().Changed(flagName) {
-							continue
-						}
-						switch prop.Type {
-						case "integer":
-							v, _ := cmd.Flags().GetInt(flagName)
-							bodyMap[prop.Name] = v
-						case "boolean":
-							v, _ := cmd.Flags().GetBool(flagName)
-							bodyMap[prop.Name] = v
-						case "number":
-							v, _ := cmd.Flags().GetFloat64(flagName)
-							bodyMap[prop.Name] = v
-						default:
-							v, _ := cmd.Flags().GetString(flagName)
-							// Try to parse as JSON for complex types
-							if prop.Type == "object" || prop.Type == "array" {
-								var parsed any
-								if json.Unmarshal([]byte(v), &parsed) == nil {
-									bodyMap[prop.Name] = parsed
-									continue
-								}
-							}
-							bodyMap[prop.Name] = v
-						}
-					}
-					if len(bodyMap) > 0 {
-						body = bodyMap
-					}
-				}
-			}
-
-			// Use spec-level security defs if operation doesn't define its own
-			if len(op.Security) > 0 {
-				// Map operation security requirements to security defs
-				var opDefs []parser.SecurityDef
-				for _, req := range op.Security {
-					for _, sd := range secDefs {
-						if sd.Name == req.SchemeName {
-							opDefs = append(opDefs, sd)
-						}
-					}
-				}
-				if len(opDefs) > 0 {
-					secDefs = opDefs
-				}
-			}
-			// Set security defs for the executor
-			opts.SecurityDefs = secDefs
-
-			ctx := executor.ContextWithStderr(cmd.Context(), cmd.ErrOrStderr())
-
-			respBody, err := executor.Execute(ctx, op, params, body, opts)
-			if err != nil {
-				return err
-			}
-
-			return formatter.Format(respBody, outputFmt, cmd.OutOrStdout())
-		},
 	}
 
-	addFlags(cmd, op)
+	flags := addFlags(cmd, op)
+
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		// Flags parsed fine; anything that fails from here on is a runtime
+		// error, so don't drown it in usage text.
+		cmd.SilenceUsage = true
+
+		serverURL, _ := cmd.Flags().GetString("server")
+		outputFmt, _ := cmd.Flags().GetString("output")
+		username, _ := cmd.Flags().GetString("username")
+		password, _ := cmd.Flags().GetString("password")
+		token, _ := cmd.Flags().GetString("token")
+		apiKey, _ := cmd.Flags().GetString("api-key")
+		insecure, _ := cmd.Flags().GetBool("insecure")
+		verbose, _ := cmd.Flags().GetBool("verbose")
+		dryRun, _ := cmd.Flags().GetBool("dry-run")
+		timeout, _ := cmd.Flags().GetDuration("timeout")
+
+		opts := executor.Options{
+			ServerURL: serverURL,
+			Auth: executor.AuthConfig{
+				Username: username,
+				Password: password,
+				Token:    token,
+				APIKey:   apiKey,
+			},
+			Insecure:     insecure,
+			Verbose:      verbose,
+			DryRun:       dryRun,
+			Timeout:      timeout,
+			SecurityDefs: securityDefsFor(op, spec),
+		}
+
+		params := collectParams(cmd, op, flags.params)
+
+		body, err := collectBody(cmd, op, flags.body)
+		if err != nil {
+			return err
+		}
+
+		ctx := executor.ContextWithStderr(cmd.Context(), cmd.ErrOrStderr())
+
+		respBody, err := executor.Execute(ctx, op, params, body, opts)
+		if err != nil {
+			return err
+		}
+
+		return formatter.Format(respBody, outputFmt, cmd.OutOrStdout())
+	}
 
 	return cmd
+}
+
+// securityDefsFor returns the security definitions that apply to op: the ones
+// its own security requirements reference, or all spec-level ones otherwise.
+func securityDefsFor(op parser.Operation, spec *parser.APISpec) []parser.SecurityDef {
+	if len(op.Security) == 0 {
+		return spec.SecurityDefs
+	}
+	var defs []parser.SecurityDef
+	for _, req := range op.Security {
+		for _, sd := range spec.SecurityDefs {
+			if sd.Name == req.SchemeName {
+				defs = append(defs, sd)
+			}
+		}
+	}
+	if len(defs) == 0 {
+		return spec.SecurityDefs
+	}
+	return defs
+}
+
+// collectParams reads the parameter flags that were explicitly set, keyed by
+// the spec parameter name.
+func collectParams(cmd *cobra.Command, op parser.Operation, names []string) map[string]any {
+	params := make(map[string]any)
+	for i, p := range op.Parameters {
+		name := names[i]
+		if !cmd.Flags().Changed(name) {
+			continue
+		}
+		switch p.Type {
+		case "integer":
+			v, _ := cmd.Flags().GetInt(name)
+			params[p.Name] = v
+		case "boolean":
+			v, _ := cmd.Flags().GetBool(name)
+			params[p.Name] = v
+		case "number":
+			v, _ := cmd.Flags().GetFloat64(name)
+			params[p.Name] = v
+		case "array":
+			v, _ := cmd.Flags().GetStringArray(name)
+			params[p.Name] = splitListValues(v)
+		default:
+			v, _ := cmd.Flags().GetString(name)
+			params[p.Name] = v
+		}
+	}
+	return params
+}
+
+// collectBody builds the request body from --data, --data-file, or the
+// individual --body-* flags, in that order of precedence.
+func collectBody(cmd *cobra.Command, op parser.Operation, names []string) (any, error) {
+	if op.RequestBody == nil {
+		return nil, nil
+	}
+
+	if data, _ := cmd.Flags().GetString("data"); data != "" {
+		return []byte(data), nil
+	}
+	if dataFile, _ := cmd.Flags().GetString("data-file"); dataFile != "" {
+		fileData, err := os.ReadFile(dataFile)
+		if err != nil {
+			return nil, fmt.Errorf("reading data file: %w", err)
+		}
+		return fileData, nil
+	}
+
+	bodyMap := make(map[string]any)
+	for i, prop := range op.RequestBody.Properties {
+		name := names[i]
+		if !cmd.Flags().Changed(name) {
+			continue
+		}
+		switch prop.Type {
+		case "integer":
+			v, _ := cmd.Flags().GetInt(name)
+			bodyMap[prop.Name] = v
+		case "boolean":
+			v, _ := cmd.Flags().GetBool(name)
+			bodyMap[prop.Name] = v
+		case "number":
+			v, _ := cmd.Flags().GetFloat64(name)
+			bodyMap[prop.Name] = v
+		case "array":
+			v, _ := cmd.Flags().GetStringArray(name)
+			// A single JSON array literal is passed through for non-string
+			// element types; otherwise values are split on commas.
+			if len(v) == 1 && strings.HasPrefix(strings.TrimSpace(v[0]), "[") {
+				var parsed []any
+				if err := json.Unmarshal([]byte(v[0]), &parsed); err != nil {
+					return nil, fmt.Errorf("--%s: expected a JSON array: %w", name, err)
+				}
+				bodyMap[prop.Name] = parsed
+				continue
+			}
+			bodyMap[prop.Name] = splitListValues(v)
+		case "object":
+			v, _ := cmd.Flags().GetString(name)
+			var parsed any
+			if err := json.Unmarshal([]byte(v), &parsed); err != nil {
+				return nil, fmt.Errorf("--%s: expected a JSON object: %w", name, err)
+			}
+			bodyMap[prop.Name] = parsed
+		default:
+			v, _ := cmd.Flags().GetString(name)
+			bodyMap[prop.Name] = v
+		}
+	}
+	if len(bodyMap) == 0 {
+		return nil, nil
+	}
+	return bodyMap, nil
 }

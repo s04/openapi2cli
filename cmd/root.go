@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -16,12 +17,15 @@ import (
 
 func NewRootCmd() *cobra.Command {
 	rootCmd := &cobra.Command{
-		Use:   "openapi2cli",
-		Short: "Turn any OpenAPI/Swagger spec into a CLI",
-		Long:  "openapi2cli dynamically generates CLI commands from an OpenAPI 3.x or Swagger 2.0 specification.",
+		Use:     "openapi2cli",
+		Short:   "Turn any OpenAPI/Swagger spec into a CLI",
+		Long:    "openapi2cli dynamically generates CLI commands from an OpenAPI 3.x or Swagger 2.0 specification.",
+		Version: buildVersion(),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
 		},
+		// Errors are printed once by Execute; cobra would otherwise print them too.
+		SilenceErrors: true,
 	}
 
 	// Persistent flags available to all commands
@@ -63,35 +67,34 @@ func Execute() {
 	if profileName != "" && cfg != nil {
 		profile, err := cfg.GetProfile(profileName)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "Error:", err)
-			os.Exit(1)
+			fail(err)
 		}
 		if specSource == "" && profile.Spec != "" {
 			specSource = profile.Spec
 		}
 		if serverOverride == "" && profile.Server != "" {
 			// Set the server via the flag default so cobra picks it up
-			rootCmd.PersistentFlags().Set("server", profile.Server)
+			_ = rootCmd.PersistentFlags().Set("server", profile.Server)
 		}
 		if profile.Insecure {
-			rootCmd.PersistentFlags().Set("insecure", "true")
+			_ = rootCmd.PersistentFlags().Set("insecure", "true")
 		}
 		if profile.Auth != nil {
 			switch profile.Auth.Type {
 			case "basic":
 				if extractFlag(os.Args[1:], "username") == "" && profile.Auth.Username != "" {
-					rootCmd.PersistentFlags().Set("username", profile.Auth.Username)
+					_ = rootCmd.PersistentFlags().Set("username", profile.Auth.Username)
 				}
 				if extractFlag(os.Args[1:], "password") == "" && profile.Auth.Password != "" {
-					rootCmd.PersistentFlags().Set("password", profile.Auth.Password)
+					_ = rootCmd.PersistentFlags().Set("password", profile.Auth.Password)
 				}
 			case "bearer":
 				if extractFlag(os.Args[1:], "token") == "" && profile.Auth.Token != "" {
-					rootCmd.PersistentFlags().Set("token", profile.Auth.Token)
+					_ = rootCmd.PersistentFlags().Set("token", profile.Auth.Token)
 				}
 			case "apikey":
 				if extractFlag(os.Args[1:], "api-key") == "" && profile.Auth.Value != "" {
-					rootCmd.PersistentFlags().Set("api-key", profile.Auth.Value)
+					_ = rootCmd.PersistentFlags().Set("api-key", profile.Auth.Value)
 				}
 			}
 		}
@@ -108,34 +111,56 @@ func Execute() {
 	if specSource != "" {
 		data, err := loader.Load(specSource, insecure)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "Error:", err)
-			os.Exit(1)
+			fail(err)
 		}
 
 		apiSpec, err := parser.Parse(data)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "Error:", err)
-			os.Exit(1)
+			fail(err)
 		}
 
 		// Use server from spec if not overridden
 		if serverOverride == "" {
 			serverVal, _ := rootCmd.PersistentFlags().GetString("server")
 			if serverVal == "" && len(apiSpec.Servers) > 0 {
-				rootCmd.PersistentFlags().Set("server", apiSpec.Servers[0].URL)
+				_ = rootCmd.PersistentFlags().Set("server", resolveServerURL(apiSpec.Servers[0].URL, specSource))
 			}
 		}
 
-		commands := cmdbuilder.BuildCommands(apiSpec)
-		for _, c := range commands {
+		for _, c := range cmdbuilder.BuildCommands(apiSpec) {
 			rootCmd.AddCommand(c)
 		}
 	}
 
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		fail(err)
 	}
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "Error:", err)
+	os.Exit(1)
+}
+
+// resolveServerURL turns a relative server URL from the spec (e.g. "/api/v3")
+// into an absolute one, using the spec's own URL as the base when the spec was
+// loaded over HTTP. Absolute server URLs are returned unchanged.
+func resolveServerURL(serverURL, specSource string) string {
+	if serverURL == "" {
+		return ""
+	}
+	server, err := url.Parse(serverURL)
+	if err != nil || server.IsAbs() {
+		return serverURL
+	}
+	if !strings.HasPrefix(specSource, "http://") && !strings.HasPrefix(specSource, "https://") {
+		return serverURL
+	}
+	base, err := url.Parse(specSource)
+	if err != nil {
+		return serverURL
+	}
+	return base.ResolveReference(server).String()
 }
 
 func boolFlagPresent(args []string, longName, shortName string) bool {
