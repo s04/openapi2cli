@@ -1,12 +1,19 @@
 # openapi2cli
 
+[![CI](https://github.com/s04/openapi2cli/actions/workflows/ci.yml/badge.svg)](https://github.com/s04/openapi2cli/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/s04/openapi2cli.svg)](https://pkg.go.dev/github.com/s04/openapi2cli)
+
 Turn any OpenAPI 3.x or Swagger 2.0 spec into a fully functional CLI — instantly, no code generation required.
 
 `openapi2cli` reads a spec file at runtime and dynamically generates a CLI with resource-based commands, typed flags, authentication, and formatted output.
 
 ## Install
 
-### From source
+### Prebuilt binaries
+
+Download the archive for your platform from the [releases page](https://github.com/s04/openapi2cli/releases), extract it, and put `openapi2cli` on your `PATH`.
+
+### With Go
 
 ```bash
 go install github.com/s04/openapi2cli@latest
@@ -77,6 +84,14 @@ openapi2cli --spec api.json --server https://host \
   --api-key "MyToken=abc123" resource list
 ```
 
+## Command and flag names
+
+Resources come from the spec's tags (or the first path segment when untagged), operations from `operationId`, and flags from parameter names. All are converted to lowercase kebab-case, so `petId` becomes `--pet-id` and the tag `Access applications` becomes `access-applications`.
+
+Every operation's `--help` lists its flags with the spec's descriptions, required markers, and allowed enum values.
+
+If a spec parameter would collide with one of the CLI's own flags (for example a query parameter called `token`), it is exposed as `--param-token`.
+
 ## Write operations
 
 ```bash
@@ -91,7 +106,19 @@ openapi2cli --profile myapi resource create \
 # Individual body property flags
 openapi2cli --profile myapi resource create \
   --body-name example --body-enabled true
+
+# Array properties: repeat the flag, comma-separate, or pass a JSON array
+openapi2cli --profile myapi resource create \
+  --body-tags a,b --body-tags c
+openapi2cli --profile myapi resource create \
+  --body-items '[{"id": 1}, {"id": 2}]'
+
+# Object properties take a JSON object
+openapi2cli --profile myapi resource create \
+  --body-category '{"id": 1, "name": "dogs"}'
 ```
+
+`--data` and `--data-file` take precedence over `--body-*` flags.
 
 ## Output formats
 
@@ -145,6 +172,12 @@ Community spec sources:
 - **OPNsense**: [endavis/opnsense-openapi](https://github.com/endavis/opnsense-openapi)
 - **TrueNAS**: Spec available at `/api/docs/` on your TrueNAS instance (REST API deprecated in 25.x)
 
+Relative `servers` URLs (for example `/api/v3`) are resolved against the spec's own URL when the spec is loaded over HTTP, so `--spec https://host/openapi.json` usually needs no `--server`.
+
+## Large specs
+
+Specs are parsed on every invocation. A spec with a few thousand operations loads in well under a second, so there is no build or cache step to manage. Loading from a URL re-downloads the spec each time; save it locally or in a profile for anything you use often.
+
 ## How it works
 
 ```
@@ -173,6 +206,16 @@ spec file/URL → parse (libopenapi) → normalize to unified model → build co
 | `--verbose` | `-v` | Print request/response headers |
 | `--dry-run` | | Show request without executing |
 | `--timeout` | | HTTP request timeout (default: 30s) |
+| `--version` | | Print the version and exit |
+
+## Development
+
+```bash
+go test ./...
+golangci-lint run ./...
+```
+
+Releases are built by [GoReleaser](https://goreleaser.com) when a `v*` tag is pushed.
 
 ## License
 
