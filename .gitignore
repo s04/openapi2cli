@@ -1,0 +1,20 @@
+# Binary
+openapi2cli
+openapi2cli.exe
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Test specs
+*.test.json
+*.test.yaml
+
+# Go
+vendor/
