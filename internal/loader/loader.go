@@ -45,7 +45,7 @@ func loadURL(url string, insecure bool) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fetching spec from %s: %w", url, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("fetching spec from %s: HTTP %d", url, resp.StatusCode)

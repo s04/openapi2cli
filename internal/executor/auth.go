@@ -30,12 +30,15 @@ func ApplyAuth(req *http.Request, secDefs []parser.SecurityDef, auth AuthConfig)
 			return
 
 		case sd.Type == "apiKey" && auth.APIKey != "":
-			if sd.In == "header" {
+			switch sd.In {
+			case "header":
 				req.Header.Set(sd.ParamName, auth.APIKey)
-			} else if sd.In == "query" {
+			case "query":
 				q := req.URL.Query()
 				q.Set(sd.ParamName, auth.APIKey)
 				req.URL.RawQuery = q.Encode()
+			default:
+				continue
 			}
 			return
 		}

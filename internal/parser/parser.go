@@ -3,6 +3,7 @@ package parser
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -15,8 +16,8 @@ func Parse(specBytes []byte) (*APISpec, error) {
 	// Fix common spec issues: malformed $ref values missing leading /
 	specBytes = fixMalformedRefs(specBytes)
 
-	// Suppress libopenapi's internal error logging
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1})))
+	// Suppress libopenapi's internal logging; model build errors are surfaced below.
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	doc, err := libopenapi.NewDocument(specBytes)
 	if err != nil {
@@ -27,28 +28,34 @@ func Parse(specBytes []byte) (*APISpec, error) {
 
 	switch {
 	case strings.HasPrefix(version, "3."):
-		model, errs := doc.BuildV3Model()
-		if model == nil && len(errs) > 0 {
-			return nil, fmt.Errorf("building OpenAPI 3.x model: %v", errs[0])
+		model, err := doc.BuildV3Model()
+		if model == nil {
+			return nil, fmt.Errorf("building OpenAPI 3.x model: %w", err)
 		}
-		if len(errs) > 0 {
-			fmt.Fprintf(os.Stderr, "Warning: %d issue(s) parsing spec (continuing anyway)\n", len(errs))
-		}
+		warnBuildIssues(err)
 		return normalizeV3(model), nil
 
-	case strings.HasPrefix(version, "2.") || version == "2.0":
-		model, errs := doc.BuildV2Model()
-		if model == nil && len(errs) > 0 {
-			return nil, fmt.Errorf("building Swagger 2.0 model: %v", errs[0])
+	case strings.HasPrefix(version, "2."):
+		model, err := doc.BuildV2Model()
+		if model == nil {
+			return nil, fmt.Errorf("building Swagger 2.0 model: %w", err)
 		}
-		if len(errs) > 0 {
-			fmt.Fprintf(os.Stderr, "Warning: %d issue(s) parsing spec (continuing anyway)\n", len(errs))
-		}
+		warnBuildIssues(err)
 		return normalizeV2(model), nil
 
 	default:
-		return nil, fmt.Errorf("unsupported spec version: %s", version)
+		return nil, fmt.Errorf("unsupported spec version: %q (expected OpenAPI 3.x or Swagger 2.0)", version)
 	}
+}
+
+// warnBuildIssues reports non-fatal model build problems (e.g. unresolved $refs)
+// without aborting, since most of the spec is still usable.
+func warnBuildIssues(err error) {
+	if err == nil {
+		return
+	}
+	n := strings.Count(err.Error(), "\n") + 1
+	fmt.Fprintf(os.Stderr, "Warning: %d issue(s) parsing spec (continuing anyway)\n", n)
 }
 
 // fixMalformedRefs fixes common $ref issues in specs.

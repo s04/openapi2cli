@@ -138,7 +138,7 @@ func Execute(ctx context.Context, op parser.Operation, params map[string]any, bo
 	if err != nil {
 		return nil, fmt.Errorf("executing request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// Verbose: print response headers
 	if opts.Verbose {
