@@ -84,10 +84,11 @@ func normalizeV3(doc *libopenapi.DocumentModel[v3high.Document]) *APISpec {
 					operation.ID = generateOpID(method, path)
 				}
 
-				operation.Parameters = append(operation.Parameters, pathParams...)
+				var opParams []Parameter
 				for _, p := range op.Parameters {
-					operation.Parameters = append(operation.Parameters, paramFromV3(p))
+					opParams = append(opParams, paramFromV3(p))
 				}
+				operation.Parameters = mergeParams(pathParams, opParams)
 
 				if op.RequestBody != nil {
 					rb := &RequestBody{
@@ -127,11 +128,9 @@ func normalizeV3(doc *libopenapi.DocumentModel[v3high.Document]) *APISpec {
 					}
 				}
 
-				tag := "default"
-				if len(op.Tags) > 0 {
+				tag := tagFromPath(path)
+				if len(op.Tags) > 0 && strings.TrimSpace(op.Tags[0]) != "" {
 					tag = op.Tags[0]
-				} else {
-					tag = tagFromPath(path)
 				}
 
 				res, ok := resourceMap[tag]
@@ -163,7 +162,8 @@ func normalizeV2(doc *libopenapi.DocumentModel[v2high.Swagger]) *APISpec {
 		spec.Description = model.Info.Description
 	}
 
-	if model.Host != "" {
+	switch {
+	case model.Host != "":
 		scheme := "https"
 		if len(model.Schemes) > 0 {
 			scheme = model.Schemes[0]
@@ -173,6 +173,9 @@ func normalizeV2(doc *libopenapi.DocumentModel[v2high.Swagger]) *APISpec {
 			serverURL += model.BasePath
 		}
 		spec.Servers = append(spec.Servers, Server{URL: serverURL})
+	case model.BasePath != "":
+		// Relative server; resolved against the spec URL by the caller when possible.
+		spec.Servers = append(spec.Servers, Server{URL: model.BasePath})
 	}
 
 	if model.SecurityDefinitions != nil && model.SecurityDefinitions.Definitions != nil {
@@ -230,8 +233,7 @@ func normalizeV2(doc *libopenapi.DocumentModel[v2high.Swagger]) *APISpec {
 					operation.ID = generateOpID(method, path)
 				}
 
-				operation.Parameters = append(operation.Parameters, pathParams...)
-
+				var opParams []Parameter
 				for _, p := range op.Parameters {
 					if p.In == "body" {
 						rb := &RequestBody{
@@ -247,9 +249,10 @@ func normalizeV2(doc *libopenapi.DocumentModel[v2high.Swagger]) *APISpec {
 						}
 						operation.RequestBody = rb
 					} else {
-						operation.Parameters = append(operation.Parameters, paramFromV2(p))
+						opParams = append(opParams, paramFromV2(p))
 					}
 				}
+				operation.Parameters = mergeParams(pathParams, opParams)
 
 				for _, req := range op.Security {
 					if req.Requirements != nil {
@@ -262,11 +265,9 @@ func normalizeV2(doc *libopenapi.DocumentModel[v2high.Swagger]) *APISpec {
 					}
 				}
 
-				tag := "default"
-				if len(op.Tags) > 0 {
+				tag := tagFromPath(path)
+				if len(op.Tags) > 0 && strings.TrimSpace(op.Tags[0]) != "" {
 					tag = op.Tags[0]
-				} else {
-					tag = tagFromPath(path)
 				}
 
 				res, ok := resourceMap[tag]
@@ -427,16 +428,38 @@ func toKebabCase(s string) string {
 	return strings.Trim(out, "-")
 }
 
-func generateOpID(method, path string) string {
-	path = strings.TrimPrefix(path, "/api/v1")
-	path = strings.TrimPrefix(path, "/api/v2")
-	path = strings.TrimPrefix(path, "/api/v2.0")
-	path = strings.TrimPrefix(path, "/api/v3")
-	path = strings.TrimPrefix(path, "/api")
+var (
+	apiPrefix  = regexp.MustCompile(`^/(rest|api)(/v\d+(\.\d+)?)?(?:/|$)`)
+	pathParams = regexp.MustCompile(`\{[^}]+\}`)
+)
 
-	clean := regexp.MustCompile(`\{[^}]+\}`).ReplaceAllString(path, "")
+// generateOpID derives a command name from the method and path when the spec
+// has no operationId: "GET /api/v2.0/pool/{id}/dataset" -> "get-pool-dataset".
+func generateOpID(method, path string) string {
+	path = apiPrefix.ReplaceAllString(path, "/")
+
+	clean := pathParams.ReplaceAllString(path, "")
 	clean = nonAlphaNum.ReplaceAllString(clean, "-")
 	clean = strings.Trim(clean, "-")
 
 	return strings.ToLower(method) + "-" + clean
+}
+
+// mergeParams combines path-item level parameters with operation level ones.
+// Per the OpenAPI spec, an operation parameter with the same name and location
+// overrides the path-item parameter. Duplicates within the same list are also
+// collapsed (last one wins) so the CLI never registers a flag twice.
+func mergeParams(pathParams, opParams []Parameter) []Parameter {
+	var out []Parameter
+	index := make(map[string]int)
+	for _, p := range append(append([]Parameter{}, pathParams...), opParams...) {
+		key := p.In + ":" + p.Name
+		if i, ok := index[key]; ok {
+			out[i] = p
+			continue
+		}
+		index[key] = len(out)
+		out = append(out, p)
+	}
+	return out
 }
